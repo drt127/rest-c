@@ -45,3 +45,6 @@ rules.ninja
 data/users.txt
 build.ninja
 data/rest.db
+# Файлы сборки Visual Studio CMake
+/out/
+*.ilk
