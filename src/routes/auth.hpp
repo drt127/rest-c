@@ -153,7 +153,16 @@ namespace Auth {
         // ─── 5. Список пользователей (admin/owner) ──────────────────────────
         svr.Get("/api/v1.1/auth/users", [](const Request& req, Response& res) {
             string role, name;
-            if (!auth(req, role, name) || !admin(role)) { res.status = 403; return; }
+            // [FIX] Разделяем проверку токена и прав доступа.
+            if (!auth(req, role, name)) {
+                res.status = 401;
+                return;
+            }
+
+            if (!admin(role)) {
+                res.status = 403;
+                return;
+            }
 
             JArr arr;
             for (auto& r : db_all("SELECT id,username,role FROM users;")) {
@@ -167,58 +176,117 @@ namespace Auth {
         });
 
         // ─── 6. Смена пароля ────────────────────────────────────────────────
-        svr.Put("/api/v1.1/auth/users/password", [](const Request& req, Response& res) {
-            string role, name;
-            if (!auth(req, role, name)) { res.status = 401; return; }
+        // [FIX] Проверка прав при смене пароля.
+        svr.Put("/api/v1.1/auth/users/password",
+            [](const Request& req, Response& res) {
 
-            string target = jget(req.body, "username");
-            if (target.empty()) target = name;
-            string np = jget(req.body, "new_password");
+                string role, name;
+                if (!auth(req, role, name)) {
+                    res.status = 401;
+                    return;
+                }
 
-            JObj o;
-            if (target != name && !admin(role)) {
-                res.status = 403; o.str("error", "Forbidden");
-            } else if (np.size() < 4) {
-                res.status = 400; o.str("error", "Password too short");
-            } else if (db_run("UPDATE users SET password=? WHERE username=?;",
-                              {hash_password(np), target})) {
-                write_log("SUCCESS", "Password changed: " + target);
-                o.str("status", "Password updated");
-            } else {
-                res.status = 500; o.str("error", "DB error");
-            }
-            res.set_content(o.str(), "application/json");
-        });
+                string target = jget(req.body, "username");
+                if (target.empty()) target = name;
+
+                string np = jget(req.body, "new_password");
+                JObj o;
+
+                auto target_row = db_row(
+                    "SELECT role FROM users WHERE username=?;",
+                    { target }
+                );
+
+                if (target != name && !admin(role)) {
+                    res.status = 403;
+                    o.str("error", "Forbidden");
+                }
+                else if (target_row.empty()) {
+                    res.status = 404;
+                    o.str("error", "User not found");
+                }
+                else if (role == "admin" &&
+                    target != name &&
+                    target_row[0] != "user") {
+                    res.status = 403;
+                    o.str("error", "Forbidden");
+                }
+                else if (np.size() < 4) {
+                    res.status = 400;
+                    o.str("error", "Password too short");
+                }
+                else if (db_run(
+                    "UPDATE users SET password=? WHERE username=?;",
+                    { hash_password(np), target })) {
+
+                    write_log("SUCCESS", "Password changed: " + target);
+                    o.str("status", "Password updated");
+                }
+                else {
+                    res.status = 500;
+                    o.str("error", "DB error");
+                }
+
+                res.set_content(o.str(), "application/json");
+            });
 
         // ─── 7. Удаление пользователя (admin/owner) ─────────────────────────
                 // ─── 7. Удаление пользователя (admin/owner) ─────────────────────────
-        svr.Delete("/api/v1.1/auth/users", [](const Request& req, Response& res) {
-            string role, name;
-            if (!auth(req, role, name) || !admin(role)) { res.status = 403; return; }
+       // [FIX] Проверка прав при удалении пользователя.
+        svr.Delete("/api/v1.1/auth/users",
+            [](const Request& req, Response& res) {
 
-            string target = jget(req.body, "username");
+                string role, name;
 
-            JObj o;
-            // Защита от удаления владельца и пустого имени.
-            if (target.empty() || target == "owner1") {
-                res.status = 400;
-                o.str("error", "Invalid target");
-            }
-            // Проверяем, что пользователь существует, ДО удаления.
-            else if (db_row("SELECT id FROM users WHERE username=?;", {target}).empty()) {
-                res.status = 404;
-                o.str("error", "User not found");
-            }
-            else if (db_run("DELETE FROM users WHERE username=?;", {target})) {
-                write_log("SUCCESS", "User deleted: " + target);
-                o.str("status", "User deleted");
-            }
-            else {
-                res.status = 500;
-                o.str("error", "DB error");
-            }
-            res.set_content(o.str(), "application/json");
-        });
+                if (!auth(req, role, name)) {
+                    res.status = 401;
+                    return;
+                }
+
+                if (!admin(role)) {
+                    res.status = 403;
+                    return;
+                }
+
+                string target = jget(req.body, "username");
+                JObj o;
+
+                auto target_row = db_row(
+                    "SELECT role FROM users WHERE username=?;",
+                    { target }
+                );
+
+                if (target.empty()) {
+                    res.status = 400;
+                    o.str("error", "Invalid target");
+                }
+                else if (target_row.empty()) {
+                    res.status = 404;
+                    o.str("error", "User not found");
+                }
+                else if (role == "admin" &&
+                    target_row[0] != "user") {
+                    res.status = 403;
+                    o.str("error", "Forbidden");
+                }
+                else if (target == "owner1") {
+                    res.status = 400;
+                    o.str("error", "Invalid target");
+                }
+                else if (db_run(
+                    "DELETE FROM users WHERE username=?;",
+                    { target })) {
+
+                    write_log("SUCCESS", "User deleted: " + target);
+                    o.str("status", "User deleted");
+                }
+                else {
+                    res.status = 500;
+                    o.str("error", "DB error");
+                }
+
+                res.set_content(o.str(), "application/json");
+            });
 
         // ─── 8. Logout ──────────────────────────────────────────────────────
         svr.Post("/api/v1.1/auth/logout", [](const Request& req, Response& res) {

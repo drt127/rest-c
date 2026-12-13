@@ -49,6 +49,8 @@ namespace Example {
             vector<double> d;
             string err;
             if (!parse(req.body, d, err)) {
+                // [FIX] Записываем ошибку демонстрационного модуля.
+                write_log("VALIDATION", "calc: " + err);
                 JObj o; o.str("error", err);
                 res.status = 400;
                 res.set_content(o.str(), "application/json");
